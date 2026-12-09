@@ -42,7 +42,7 @@ export function colorFor(sec) {
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
 export const DEFAULT_SETTINGS = {
-  vol: { master: 0.85, accent: 0.9, beat: 0.6, sub: 0, ch: 'both' }, // ch: 'both' | 'left' | 'right'
+  vol: { master: 0.85, accent: 0.9, beat: 0.6, sub: 0, ch: 'both', tone: 'stage' }, // ch: 'both' | 'left' | 'right'; tone: 'stage' | 'classic'
   flash: 0.7,
   share: { enabled: false, code: '' }, // monitor pentru colegi
 };

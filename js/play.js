@@ -85,7 +85,7 @@ export function PlayView(a, b, ctx) {
       });
     } catch (e) { setWake(false); }
   };
-  const onVis = () => { if (document.visibilityState === 'visible') { keepAwake(); if (engine.ctx) engine.ctx.resume().catch(() => {}); } };
+  const onVis = () => { if (document.visibilityState === 'visible') keepAwake(); }; // sunetul îl repornește motorul audio
   document.addEventListener('visibilitychange', onVis);
   const onTouch = () => { if (!wakeOk) keepAwake(); };
   window.addEventListener('pointerdown', onTouch, true);
@@ -563,7 +563,7 @@ export function PlayView(a, b, ctx) {
   }
 
   if (monitor) showWaiting('Mă conectez…');
-  else { showReady(); engine.unlock(); if (engine.keepAlive) engine.keepAlive(true); }
+  else { showReady(); engine.unlock(); }
   keepAwake();
 
   return {
@@ -573,7 +573,6 @@ export function PlayView(a, b, ctx) {
       if (broadcast) broadcast.send({ type: 'idle', setlist: title });
       player.stop();
       closePicker();
-      if (!monitor && engine.keepAlive) engine.keepAlive(false);
       cancelAnimationFrame(raf);
       window.removeEventListener('resize', onResize);
       document.removeEventListener('visibilitychange', onVis);

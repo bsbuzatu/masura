@@ -6,7 +6,7 @@ import { Broadcaster, newCode } from './share.js';
 import * as trupa from './trupa.js';
 import { MetroView, makeTapper, tapTime } from './metro.js';
 
-export const APP_VERSION = '1.14.0';
+export const APP_VERSION = '1.15.0';
 const store = new Store();
 const S = store.data.settings;
 const engine = new ClickEngine(S.vol);
@@ -549,9 +549,10 @@ function SettingsView() {
         ${vol('beat', 'Timpii 2, 3, 4…')}
         ${vol('sub', 'Optimi')}
         ${vol('flash', 'Flash vizual')}
+        <div class="slider-row"><span>Sunet click</span><select class="input" id="clicktone">${[['stage', 'Scenă (puternic)'], ['classic', 'Clasic (fin)']].map(([v, l]) => `<option value="${v}" ${(S.vol.tone || 'stage') === v ? 'selected' : ''}>${l}</option>`).join('')}</select><span></span></div>
         <div class="slider-row"><span>Canal click</span><select class="input" id="clickch">${[['both', 'Ambele (stereo)'], ['left', 'Doar stânga'], ['right', 'Doar dreapta']].map(([v, l]) => `<option value="${v}" ${(S.vol.ch || 'both') === v ? 'selected' : ''}>${l}</option>`).join('')}</select><span></span></div>
         <div class="row"><button class="btn small" data-a="testclick" id="tc">▶ Probează (100 BPM)</button></div>
-        <div class="hint">„Timpii 2, 3, 4” pe 0 = auzi doar timpul 1. „Optimi” pe 0 = doar pătrimi. Count-in-ul se aude mereu, indiferent de aceste setări. Le poți regla și pe scenă, din butonul 🔊.<br>„Canal click”: dacă intri cu un singur cablu stereo într-o intrare balansată (mixer, amplificator de căști), clickul identic pe stânga și dreapta se anulează și se aude foarte încet — alege „Doar stânga”.</div>
+        <div class="hint">„Timpii 2, 3, 4” pe 0 = auzi doar timpul 1. „Optimi” pe 0 = doar pătrimi. Count-in-ul se aude mereu, indiferent de aceste setări. Le poți regla și pe scenă, din butonul 🔊.<br>„Sunet click”: „Scenă” are același vârf ca „Clasic”, dar e mai lung și ușor saturat — se aude cu ~9 dB mai tare peste trupă. Pentru volum maxim pune toate glisoarele pe 100 și reglează nivelul din amplificatorul de căști.<br>„Canal click”: dacă intri cu un singur cablu stereo într-o intrare balansată (mixer, amplificator de căști), clickul identic pe stânga și dreapta se anulează și se aude foarte încet — alege „Doar stânga”.</div>
       </div>
 
       <h2 class="sec-h">Monitor pentru colegi</h2>
@@ -593,6 +594,7 @@ function SettingsView() {
 
   app.oninput = e => {
     if (e.target.id === 'clickch') { engine.setChannel(e.target.value); store.save(); return; }
+    if (e.target.id === 'clicktone') { S.vol.tone = e.target.value === 'classic' ? 'classic' : 'stage'; store.save(); return; }
     const k = e.target.dataset.v; if (!k) return;
     const v = e.target.value / 100;
     if (k === 'flash') S.flash = v; else if (k === 'master') engine.setMaster(v); else S.vol[k] = v;
@@ -764,10 +766,11 @@ async function exportData() {
 updateShare();
 route();
 trupaSchedule(5000);
-// deblocare audio la primul gest (iOS)
-const unlockOnce = () => { engine.unlock(); };
-window.addEventListener('pointerdown', unlockOnce, { once: true });
-window.addEventListener('keydown', unlockOnce, { once: true });
+// Sunetul se (re)pornește la ORICE atingere, nu doar la prima: iOS cere un gest, iar după ecran stins
+// contextul audio trebuie refăcut. Așa ieșirea e deja caldă când apeși START.
+const wakeAudio = () => engine.wake();
+// (și la ridicarea degetului: unele versiuni iOS acceptă deblocarea sunetului doar atunci)
+['pointerdown', 'pointerup', 'keydown'].forEach(t => window.addEventListener(t, wakeAudio, true));
 
 // ---------- actualizări ----------
 // Versiunea nouă se descarcă în fundal. Se aplică automat (reîncărcare), dar NICIODATĂ

@@ -6,6 +6,12 @@ const SCHEDULE_AHEAD = 0.12; // cât de departe în viitor programăm (secunde)
 // Nivel: fiecare sunet e normalizat la vârf (0,98 = −0,2 dBFS), iar volumele doar îl coboară.
 // Nu există amplificare sau limitator după el: la „Volum general” 100% ieșirea atinge exact vârful, niciodată peste.
 const PEAK = 0.98;
+// Ieșirea audio (iOS, DAC pe USB, AirPods) pornește „în rampă”: primele ~0,3 s după pornire se aud înăbușit.
+// Clickurile care ar cădea în fereastra asta nu se cântă (grila de timp rămâne aceeași, doar se aud de după ea).
+const WARM = 0.35;
+// Dacă aplicația a stat ascunsă (ecran stins, altă aplicație) mai mult de atât, contextul audio e considerat
+// „suspect” și se reface la următoarea atingere: după o întrerupere iOS îl poate lăsa „running”, dar mut.
+const HIDDEN_RESET_MS = 1500;
 
 export class ClickEngine {
   constructor(vol) {
@@ -15,10 +21,32 @@ export class ClickEngine {
     this._downAt = 0;      // de când nu mai avansează ceasul (0 = merge)
     this._advAt = 0;       // ultima dată când l-am văzut avansând
     this._lastT = -1;
-    this._alive = false;
+    this._alive = true;    // ieșirea e ținută trează cât timp aplicația e deschisă
     this._ka = null;
+    this.suspect = false;  // contextul trebuie refăcut la următorul gest
+    this._hiddenAt = null;
+    this._runT0 = 0;       // ora audio la care contextul a început (din nou) să ruleze
+    this.active = new Set(); // secvențiatoarele care rulează acum (nu refacem contextul sub ele)
     setInterval(() => this._watch(), 300);
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => this._vis());
   }
+
+  _vis() {
+    const now = performance.now();
+    if (document.visibilityState !== 'visible') { if (this._hiddenAt == null) this._hiddenAt = now; return; }
+    if (this._hiddenAt != null && now - this._hiddenAt > HIDDEN_RESET_MS && this.ctx) this.suspect = true;
+    this._hiddenAt = null;
+    if (this.ctx && !this.suspect && this.ctx.state !== 'running') { try { this.ctx.resume(); } catch (e) { /* ignore */ } }
+  }
+
+  // un secvențiator (piesă, metronom, probă) anunță că rulează / s-a oprit
+  markActive(who, on) { if (on) this.active.add(who); else this.active.delete(who); }
+
+  // Din orice atingere: pregătește sunetul dacă nu e gata (sau dacă trebuie refăcut după ecran stins).
+  wake() { if (!this.ctx || this.suspect || !this.ready) this.unlock(); }
+
+  // Ora audio de la care ieșirea e „caldă” (clickurile se aud plin).
+  warmAt() { return this.ctx ? this._runT0 + WARM : 0; }
 
   // „gata” = contextul rulează ȘI ceasul audio chiar avansează
   get ready() { return !!this.ctx && this.ctx.state === 'running' && !this.stalled; }
@@ -60,26 +88,46 @@ export class ClickEngine {
     }
     this.createdAt = performance.now();
     this.stalled = false; this._downAt = 0; this._advAt = 0; this._lastT = -1;
+    this.suspect = false; this._runT0 = 0; // un context nou pornește de la ora 0
+    const c = this.ctx;
+    c.onstatechange = () => {
+      if (c !== this.ctx) return;
+      if (c.state === 'running') this._runT0 = c.currentTime;          // repornit → încă o rampă de încălzire
+      else if (c.state !== 'closed') this.suspect = true; // întrerupt de sistem (ecran stins, apel, Siri)
+    };
     this.out = this.ctx.createGain();
     this.out.gain.value = curve(this.vol.master);
     this.merger = null;
     this._route();
+    // count-in: trei registre diferite, ca să se audă clar în ce fază ești
+    //   pregătire = „tok” grav, de lemn (wood block)   — toți timpii identici
+    //   bețe      = „clac” mediu, sec, de rim-click     — toți timpii identici
+    //   piesa     = tick-urile înalte (cu accent pe timpul 1)
     this.buffers = {
-      accent: this._tone(1760, 0.038, 0.12, 0.35),
-      beat: this._tone(1320, 0.030, 0.10, 0.28),
-      sub: this._tone(990, 0.018, 0.06, 0.20),
-      // count-in: trei registre diferite, ca să se audă clar în ce fază ești
-      //   pregătire = „tok” grav, de lemn (wood block)   — toți timpii identici
-      //   bețe      = „clac” mediu, sec, de rim-click     — toți timpii identici
-      //   piesa     = tick-urile înalte de mai sus (cu accent pe timpul 1)
-      ciPrep: this._wood(300, 0.035, 0.12, 0.25, 600),
-      ciStick: this._wood(760, 0.022, 0.10, 0.9, 2600),
+      // „Clasic”: tick fin și scurt (~30 ms). Curat, dar cu puțină energie: se pierde ușor sub trupă.
+      classic: {
+        accent: this._tone(1760, 0.038, 0.12, 0.35),
+        beat: this._tone(1320, 0.030, 0.10, 0.28),
+        sub: this._tone(990, 0.018, 0.06, 0.20),
+        ciPrep: this._wood(300, 0.035, 0.12, 0.25, 600),
+        ciStick: this._wood(760, 0.022, 0.10, 0.9, 2600),
+      },
+      // „Scenă”: același vârf (−0,2 dBFS), dar sună de ~2,5× mai mult și e saturat ușor (tanh),
+      // deci duce mult mai multă energie: ~9 dB mai tare la ureche decât „Clasic”, la aceleași volume.
+      stage: {
+        accent: this._sat(this._tone(1760, 0.08, 0.15, 0.2), 3),
+        beat: this._sat(this._tone(1320, 0.07, 0.13, 0.2), 3),
+        sub: this._sat(this._tone(990, 0.04, 0.09, 0.15), 2.5),
+        ciPrep: this._sat(this._wood(300, 0.07, 0.16, 0.25, 600), 3),
+        ciStick: this._sat(this._wood(760, 0.045, 0.13, 0.9, 2600), 3),
+      },
     };
     this._applyAlive();
   }
 
-  // Ține ieșirea audio trează cât ești pe scenă / în metronom: un zgomot la −80 dB (inaudibil).
-  // Fără el, după o pauză de liniște telefonul sau DAC-ul pot adormi ieșirea, iar următorul START nu mai pornește.
+  // Ține ieșirea audio trează cât timp aplicația e deschisă: un zgomot la −80 dB (inaudibil).
+  // Fără el, după o pauză de liniște telefonul, DAC-ul sau AirPods adorm ieșirea, iar primul click
+  // de după START se aude înăbușit (rampa de trezire) sau deloc.
   keepAlive(on) { this._alive = !!on; this._applyAlive(); }
   _applyAlive() {
     if (this._ka) { try { this._ka.stop(); } catch (e) { /* ignore */ } try { this._ka.disconnect(); } catch (e) { /* ignore */ } this._ka = null; }
@@ -92,6 +140,15 @@ export class ClickEngine {
       src.buffer = buf; src.loop = true; src.connect(this.ctx.destination); src.start(0);
       this._ka = src;
     } catch (e) { /* ignore */ }
+  }
+
+  // Saturație moale: ridică energia sunetului fără să depășească vârful (re-normalizat la PEAK).
+  _sat(buf, drive) {
+    const d = buf.getChannelData(0);
+    let peak = 0;
+    for (let i = 0; i < d.length; i++) { d[i] = Math.tanh(d[i] * drive); peak = Math.max(peak, Math.abs(d[i])); }
+    if (peak > 0) for (let i = 0; i < d.length; i++) d[i] *= PEAK / peak;
+    return buf;
   }
 
   // Sunet „de lemn”: ton scurt cu atac instant + un pocnet de zgomot filtrat (noise) în jurul lui `nz` Hz.
@@ -146,8 +203,8 @@ export class ClickEngine {
     // iOS 17+: ignoră comutatorul de silențios pentru sunetul aplicației
     try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { /* ignore */ }
     if (!this.ctx || this.ctx.state === 'closed') this._create();
-    else if (this.stalled || (this.ctx.state !== 'running' && performance.now() - this.createdAt > 1500)) {
-      // ceas înghețat sau context care nu mai pornește: îl refacem, tot în gestul curent
+    else if (this.stalled || (this.suspect && !this.active.size) || (this.ctx.state !== 'running' && performance.now() - this.createdAt > 1500)) {
+      // ceas înghețat, context care nu mai pornește sau revenire după ecran stins: îl refacem, tot în gestul curent
       const old = this.ctx;
       this._create();
       try { old.close(); } catch (e) { /* ignore */ }
@@ -239,8 +296,9 @@ export class ClickEngine {
 
   play(kind, time, level) {
     if (!this.ctx || level <= 0.0001) return;
+    const set = this.buffers[this.vol.tone === 'classic' ? 'classic' : 'stage'];
     const src = this.ctx.createBufferSource();
-    src.buffer = this.buffers[kind];
+    src.buffer = set[kind];
     const g = this.ctx.createGain();
     g.gain.value = curve(level);
     src.connect(g); g.connect(this.out);
@@ -335,8 +393,10 @@ export class Player {
     this.queue = [];
     this.current = null;
     this.lastBeatTime = -1;
-    this.nextTime = this.engine.now() + 0.08;
+    // primul timp nu cade în rampa de pornire a ieșirii (altfel se aude înăbușit)
+    this.nextTime = Math.max(this.engine.now() + 0.08, this.engine.warmAt());
     this.playing = true;
+    this.engine.markActive(this, true);
     this._schedule();
     this.ticker.start();
     return true;
@@ -345,6 +405,7 @@ export class Player {
   stop() {
     this.playing = false;
     this.ticker.stop();
+    this.engine.markActive(this, false);
     // clickurile deja programate (până la ~0,1 s înainte) nu mai trebuie să se audă după STOP
     for (const ev of this.queue) (ev.srcs || []).forEach(x => { try { x.stop(); } catch (e) { /* ignore */ } });
     this.queue = [];
@@ -396,7 +457,7 @@ export class Player {
       const ev = this._step();
       ev.time = this.nextTime;
       this.queue.push(ev);
-      if (ev.kind === 'end') { this.playing = false; this.ticker.stop(); break; }
+      if (ev.kind === 'end') { this.playing = false; this.ticker.stop(); this.engine.markActive(this, false); break; }
       ev.srcs = this._sound(ev);
       this.nextTime += this.spb;
     }

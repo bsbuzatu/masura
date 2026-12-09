@@ -36,22 +36,29 @@ function tempoName(bpm) {
 }
 
 // Secvențiatorul: programează clickurile pe ceasul audio. Tempoul și măsura se pot schimba din mers.
-class Metro {
+export class Metro {
   constructor(engine, cfg, onBeat) {
     this.engine = engine; this.cfg = cfg; this.onBeat = onBeat;
     this.ticker = makeTicker(() => this._schedule());
     this.playing = false; this.queue = []; this.beat = 0; this.nextTime = 0; this.lastBeatTime = -1;
   }
-  start() {
+  // `at` = ora audio a atingerii pe START: timpul 1 cade exact atunci, iar grila de timp pornește de acolo.
+  // Dacă sunetul a avut nevoie de timp să pornească, sărim peste timpii deja trecuți (rămânem pe grila atingerii).
+  start(at) {
     this.beat = 0; this.queue = []; this.lastBeatTime = -1;
-    this.nextTime = this.engine.now() + 0.06;
+    const now = this.engine.now(), spb = 60 / this.cfg.bpm;
+    let t = at == null ? now : at;
+    while (t < now - 0.03) { t += spb; this.beat = (this.beat + 1) % this.cfg.num; }
+    this.nextTime = t;
     this.playing = true;
+    this.engine.markActive(this, true);
     this._schedule();
     this.ticker.start();
   }
   stop() {
     this.playing = false;
     this.ticker.stop();
+    this.engine.markActive(this, false);
     this._flush();
     this.lastBeatTime = -1;
   }
@@ -68,7 +75,9 @@ class Metro {
   }
   _emit(t) {
     const c = this.cfg, v = this.engine.vol, spb = 60 / c.bpm, srcs = [];
-    const add = (k, tt, l) => { const x = this.engine.play(k, tt, l); if (x) srcs.push(x); };
+    // în rampa de pornire a ieșirii nu cântăm (s-ar auzi înăbușit); flash-ul vizual rămâne pe grilă
+    const warm = this.engine.warmAt();
+    const add = (k, tt, l) => { if (tt < warm) return; const x = this.engine.play(k, tt, l); if (x) srcs.push(x); };
     if (this.beat >= c.num) this.beat = 0;
     const down = c.num > 1 && this.beat === 0;
     add(down ? 'accent' : 'beat', t, down ? v.accent : v.beat);
@@ -180,7 +189,7 @@ export function MetroView(ctx) {
     try { wake = await navigator.wakeLock.request('screen'); } catch (e) { /* ignore */ }
   };
   const wakeOff = () => { try { wake && wake.release(); } catch (e) { /* ignore */ } wake = null; };
-  const onVis = () => { if (document.visibilityState === 'visible') { wakeOn(); if (engine.ctx) engine.ctx.resume().catch(() => {}); } };
+  const onVis = () => { if (document.visibilityState === 'visible') wakeOn(); }; // sunetul îl repornește motorul audio
   document.addEventListener('visibilitychange', onVis);
 
   function stop() {
@@ -190,18 +199,26 @@ export function MetroView(ctx) {
     wakeOff();
     drawStart();
   }
+  // START pornește în clipa atingerii (pointerdown, ca TAP), nu la ridicarea degetului.
+  // Timpul 1 cade pe atingere; dacă sunetul era gata, se aude imediat.
   let starting = false;
-  async function toggle() {
+  const begin = touchPerf => {
+    const lag = Math.max(0, (performance.now() - touchPerf) / 1000);
+    metro.start(engine.now() - lag);
+    wakeOn();
+    drawStart();
+  };
+  async function toggle(touchPerf) {
     if (metro.playing) { stop(); return; }
     if (starting) return;
+    if (engine.ready && !engine.suspect) { begin(touchPerf); return; } // calea obișnuită: fără nicio așteptare
     starting = true;
     try {
-      const ok = await engine.unlock();
+      let ok = await engine.unlock();
+      if (!ok && !destroyed) ok = await engine.unlock(); // a doua încercare, după ridicarea degetului
       if (destroyed) return;
       if (!ok) { toast('Sunetul nu a pornit — apasă din nou START'); return; }
-      metro.start();
-      wakeOn();
-      drawStart();
+      begin(touchPerf);
     } finally { starting = false; }
   }
 
@@ -245,7 +262,8 @@ export function MetroView(ctx) {
     const b = e.target.closest('[data-sub]'); if (!b) return;
     M.sub = Number(b.dataset.sub); drawSub(); save();
   });
-  els.start.addEventListener('click', toggle);
+  els.start.addEventListener('pointerdown', e => { e.preventDefault(); toggle(tapTime(e)); });
+  els.start.addEventListener('click', e => { if (e.detail === 0) toggle(performance.now()); }); // activare de la tastatură
   $('#mvolbtn').addEventListener('click', () => { els.vol.hidden = !els.vol.hidden; });
   els.vol.addEventListener('input', e => {
     const k = e.target.dataset.v; if (!k) return;
@@ -266,7 +284,6 @@ export function MetroView(ctx) {
   }
 
   drawBpm(); drawDots(); drawSub(); drawStart();
-  engine.keepAlive(true);
   raf = requestAnimationFrame(frame);
 
   return {
@@ -279,7 +296,6 @@ export function MetroView(ctx) {
       clearTimeout(saveT); clearTimeout(tapOffT);
       document.removeEventListener('visibilitychange', onVis);
       wakeOff();
-      engine.keepAlive(false);
       store.save();
     },
   };
